@@ -1,6 +1,26 @@
-hadoop_datanode1
-hadoop_datanode2
-hadoop_namenode
-hive/conf/hiveserver2.pid
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.pytest_cache/
+.mypy_cache/
+
+# macOS
+.DS_Store
+
+# Airflow generated files
 airflow/airflow-webserver.pid
-airflow/dags/*
+airflow/airflow.cfg
+airflow/airflow.db
+airflow/webserver_config.py
+airflow/logs/
+
+# Pipeline artifacts (keep .gitkeep to preserve dir structure)
+artifacts/reports/*
+!artifacts/reports/.gitkeep
+artifacts/normalized/*
+!artifacts/normalized/.gitkeep
+
+# Documentation workspace kept outside the functional repo scope
+memoria-latex/
