@@ -2,7 +2,7 @@
 set -e
 
 echo "Waiting for postgres..."
-sleep 5
+sleep 10
 
 echo "Initializing Airflow database..."
 airflow db upgrade || airflow db init || { echo "Database initialization failed"; exit 1; }
@@ -33,6 +33,10 @@ airflow connections add postgres_default \
     --conn-login airflow \
     --conn-password airflow \
     --conn-schema airflow || echo "Connection already exists"
+
+mkdir -p /opt/airflow/dags
+mkdir -p /opt/project/artifacts/reports
+mkdir -p /opt/project/artifacts/normalized
 
 echo "Starting Airflow scheduler in background..."
 airflow scheduler &
