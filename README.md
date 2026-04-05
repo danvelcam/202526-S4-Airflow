@@ -1,242 +1,194 @@
-# Proyecto Airflow + PostgreSQL + Kafka
+# Sesión 4 — Pipeline de Datos con Airflow
 
-Este repositorio contiene un entorno de demostracion basado en Docker para trabajar con Apache Airflow, PostgreSQL y Apache Kafka. El proyecto esta pensado para ejecutar DAGs de ejemplo que muestran tareas basicas, comunicacion entre tareas con XCom, publicacion de mensajes en Kafka y operaciones simples sobre PostgreSQL.
+Pipeline de datos de extremo a extremo orquestado con Apache Airflow:
 
-## Objetivo del proyecto
-
-El entorno levanta una pila minima con:
-
-- Apache Airflow como orquestador.
-- PostgreSQL como base de datos de metadatos de Airflow.
-- Kafka en modo KRaft.
-
-Ademas, el contenedor de Airflow crea automaticamente:
-
-- El usuario administrador `admin`.
-- La conexion `kafka_default`.
-- La conexion `postgres_default`.
-
-## Arquitectura
-
-Los servicios definidos en `docker-compose.yml` son:
-
-- `postgres`: base de datos PostgreSQL 15 para Airflow.
-- `kafka`: broker Kafka con imagen `confluentinc/cp-kafka:7.9.0`.
-- `airflow`: contenedor personalizado a partir de `apache/airflow:2.9.3-python3.9`.
-
-Red y volumenes:
-
-- Red Docker: `airflow_network`.
-- Volumen persistente para PostgreSQL: `postgres-db`.
-- Volumen persistente para logs de Airflow: `airflow-logs`.
-
-## Puertos y accesos
-
-- Airflow Web UI: `http://localhost:8081`
-- PostgreSQL: `localhost:5432`
-- Kafka desde el host: `localhost:9092`
-- Kafka dentro de la red Docker: `kafka:29092`
-
-Credenciales de Airflow:
-
-- Usuario: `admin`
-- Clave: `admin`
-
-## Estructura del proyecto
-
-```text
-.
-|-- docker-compose.yml
-|-- Dockerfile.airflow
-|-- README.md
-|-- airflow/
-|   |-- airflow.cfg
-|   |-- webserver_config.py
-|   |-- dags/
-|   |   |-- demo_01_basic.py
-|   |   |-- demo_02_xcom.py
-|   |   |-- demo_03_kafka.py
-|   |   `-- demo_04_postgres.py
-|   `-- airflow-webserver.pid
-`-- src/
-	`-- dags_demo/
-		|-- dag_hello.py
-		|-- dag_kafka.py
-		`-- dag_random.py
+```
+CSV → Kafka → Kafka Connect → HDFS → Airflow → PostgreSQL → consultas analíticas
 ```
 
-## Carpetas y archivos importantes
+## Stack
 
-### `docker-compose.yml`
+| Servicio | Imagen | Puerto |
+|---|---|---|
+| Apache Airflow 2.9.3 | `apache/airflow:2.9.3-python3.9` | 8081 |
+| Apache Kafka (KRaft) | `confluentinc/cp-kafka:7.9.0` | 9092 |
+| Kafka Connect + HDFS3 Sink | build local | 8083 |
+| HDFS NameNode | `bde2020/hadoop-namenode` | 9870 / 8020 |
+| HDFS DataNode | `bde2020/hadoop-datanode` | 9864 |
+| PostgreSQL 15 | `postgres:15` | 5432 |
 
-Define toda la infraestructura del entorno y el arranque del contenedor de Airflow. En este archivo tambien se monta la carpeta activa de DAGs:
+## Estado actual del repositorio
 
-- `./airflow/dags:/opt/airflow/dags`
+- El desarrollo funcional del entregable vive en la rama `feat/dag`.
+- El repositorio se mantiene limpio excluyendo ficheros runtime de Airflow, artefactos generados y toda la carpeta `memoria-latex/`.
+- El helper `./scripts/commit_pipeline.sh` crea commits atómicos con conventional commits siguiendo el orden lógico de construcción del proyecto.
 
-Eso significa que los DAGs que Airflow ejecuta actualmente son los de `airflow/dags`.
+## Estructura del repositorio
 
-### `Dockerfile.airflow`
+```
+.
+├── airflow/dags/
+│   └── sensor_ingestion_pipeline.py   # DAG principal (9 tareas)
+├── connectors/
+│   └── sensor_hdfs_sink.json          # Configuración del conector HDFS Sink
+├── data/input/
+│   └── home_temperature_and_humidity_smoothed_filled.csv
+├── scripts/
+│   ├── run_pipeline.sh                # Levanta el entorno y ejecuta el pipeline
+│   ├── run_queries.sh                 # Lanzador interactivo de consultas analíticas
+│   └── commit_pipeline.sh             # Crea commits atómicos en orden lógico
+├── sql/
+│   └── analytics_queries.sql          # 10 consultas analíticas nombradas
+├── src/pipeline/
+│   ├── config.py                      # Variables de entorno centralizadas
+│   ├── ingest.py                      # Tarea 1: lectura y perfil del CSV
+│   ├── kafka_ops.py                   # Tarea 2: publicación en Kafka
+│   ├── hdfs_ops.py                    # Tareas 3-4: espera y verificación en HDFS
+│   ├── normalize.py                   # Tarea 5: normalización wide→long
+│   ├── postgres_ops.py                # Tareas 6-7: creación de tabla y carga
+│   ├── analytics.py                   # Tarea 8: ejecución de consultas
+│   ├── results.py                     # Tarea 9: persistencia del resumen final
+│   └── utils.py                       # Utilidades compartidas
+├── artifacts/
+│   ├── reports/                       # JSON y Markdown generados por cada tarea
+│   └── normalized/                    # CSV normalizado resultado del pipeline
+├── Dockerfile.airflow
+├── Dockerfile.connect
+├── docker-compose.yml
+└── init-airflow.sh
+```
 
-Construye la imagen personalizada de Airflow e instala:
+## DAG: `sensor_ingestion_pipeline`
 
-- `apache-airflow==2.9.3`
-- `apache-airflow-providers-postgres`
-- `apache-airflow-providers-apache-kafka`
-- `psycopg2-binary`
+El DAG implementa exactamente las 9 tareas exigidas en el enunciado en cadena secuencial:
 
-### `airflow/dags/`
+| # | Task ID | Módulo | Descripción |
+|---|---|---|---|
+| 1 | `leer_csv` | `ingest.py` | Localiza el CSV, cuenta filas e inspecciona cabeceras |
+| 2 | `publicar_mensajes_kafka` | `kafka_ops.py` | Publica cada fila como mensaje JSON en Kafka |
+| 3 | `esperar_escritura_hdfs` | `hdfs_ops.py` | Polling del conector hasta confirmar escritura en HDFS |
+| 4 | `verificar_archivos_hdfs` | `hdfs_ops.py` | Inventario de ficheros y bytes en HDFS |
+| 5 | `transformar_normalizar_datos` | `normalize.py` | Pivot wide→long, tipado, bandas de temperatura y humedad |
+| 6 | `crear_tabla_postgres` | `postgres_ops.py` | `CREATE TABLE IF NOT EXISTS` con restricción UNIQUE |
+| 7 | `cargar_datos_postgres` | `postgres_ops.py` | Upsert por lotes de 500 filas con `ON CONFLICT DO UPDATE` |
+| 8 | `ejecutar_consultas_analiticas` | `analytics.py` | Ejecuta las 10 consultas y persiste los resultados |
+| 9 | `guardar_logs_resultados` | `results.py` | Genera `pipeline_summary.json` y `analytics_summary.md` |
 
-Contiene los DAGs activos del proyecto.
+## Dataset
 
-### `src/dags_demo/`
+Lecturas de temperatura y humedad de una vivienda doméstica con 4 sensores:
+`salon`, `chambre`, `bureau`, `exterieur`.
 
-Contiene DAGs adicionales de ejemplo, pero actualmente no se montan en el contenedor segun la configuracion de `docker-compose.yml`. Sirven como material de referencia o versiones alternativas.
+- **Fichero:** `data/input/home_temperature_and_humidity_smoothed_filled.csv`
+- **Filas fuente:** 8 137 timestamps
+- **Formato:** wide (una columna por sensor por tipo de medida)
+- **Periodo:** 18/08/2023 – 09/11/2023 (frecuencia ~15 min)
+- **Tras normalización:** 32 548 filas (8 137 × 4 ubicaciones)
 
-## DAGs activos
+## Arranque rápido
 
-Los DAGs que Airflow carga actualmente son los ubicados en `airflow/dags`.
+### Opción A — script automático (recomendado)
 
-### `demo_01_basic`
+```bash
+./scripts/run_pipeline.sh           # levanta servicios y ejecuta el pipeline
+./scripts/run_pipeline.sh --clean   # destruye volúmenes y vuelve a empezar
+./scripts/run_pipeline.sh --logs    # muestra únicamente el resumen de artefactos
+```
 
-DAG basico con tres tareas:
+El script espera a que todos los servicios estén `healthy` antes de lanzar el DAG.
+La primera ejecución puede tardar 3-5 minutos por la construcción de imágenes.
 
-- `start` con `EmptyOperator`
-- `hello` con `BashOperator`
-- `end` con `EmptyOperator`
-
-La tarea central imprime el mensaje `Hola desde Airflow`.
-
-### `demo_02_xcom`
-
-Demuestra comunicacion entre tareas usando XCom:
-
-- `generar_numero` devuelve el valor `7`.
-- `consumir_numero` recupera ese valor con `xcom_pull` y muestra el resultado multiplicado por `10`.
-
-### `demo_03_kafka`
-
-Demuestra produccion de mensajes a Kafka usando `ProduceToTopicOperator`.
-
-Caracteristicas:
-
-- Topic usado: `demo_airflow_topic`
-- Conexion Airflow: `kafka_default`
-- Publica tres mensajes JSON de ejemplo.
-
-### `demo_04_postgres`
-
-Demuestra interaccion con PostgreSQL usando `PostgresHook`.
-
-Flujo:
-
-- Crea la tabla `demo_airflow_users` si no existe.
-- Inserta tres registros de ejemplo.
-- Consulta e imprime el contenido ordenado por `id`.
-
-Conexion Airflow utilizada:
-
-- `postgres_default`
-
-## DAGs de referencia en `src/dags_demo`
-
-Estos archivos no se ejecutan automaticamente con la configuracion actual, pero forman parte del proyecto:
-
-### `dag_hello.py`
-
-Ejemplo sencillo con `BashOperator` y ejecucion diaria.
-
-### `dag_kafka.py`
-
-Ejemplo alternativo de integracion con Kafka:
-
-- Usa el topic `test_topic`.
-- Produce 10 mensajes JSON.
-- Cuenta cuantos mensajes fueron generados a traves de XCom.
-
-### `dag_random.py`
-
-Ejemplo con:
-
-- Una tarea Bash para imprimir un mensaje.
-- Una tarea Python para generar un numero aleatorio.
-
-## Como iniciar el proyecto
-
-Ejecuta:
+### Opción B — manual
 
 ```bash
 docker compose up -d --build
+# Acceder a http://localhost:8081 (admin/admin) y activar el DAG
 ```
 
-Esto construye la imagen de Airflow, levanta PostgreSQL y Kafka, inicializa la base de datos de Airflow y arranca el scheduler y el webserver.
+## Versionado del entregable
 
-## Como detener el proyecto
+Para dejar el repositorio listo para subir cambios sin arrastrar ficheros temporales:
 
 ```bash
-docker compose down
+git status
+./scripts/commit_pipeline.sh
 ```
 
-Para borrar tambien los volumenes y reiniciar el entorno desde cero:
+El script:
+
+- elimina del histórico pendiente los DAGs de demo y los ficheros runtime de Airflow que no forman parte del entregable;
+- versiona solo los ficheros funcionales del pipeline;
+- deja fuera `memoria-latex/` y los artefactos generados;
+- crea una secuencia de commits atómicos con prefijos `chore:`, `feat:` y `docs:`.
+
+## Consultas analíticas
+
+Las 10 consultas definidas en `sql/analytics_queries.sql` se ejecutan automáticamente durante el pipeline. También se pueden relanzar de forma interactiva:
 
 ```bash
-docker compose down -v
+./scripts/run_queries.sh          # menú interactivo
+./scripts/run_queries.sh <N>      # consulta directa (1–10)
+./scripts/run_queries.sh --all    # todas en secuencia
 ```
 
-## Uso basico
+| # | Consulta |
+|---|---|
+| 1 | Media de temperatura y humedad por ubicación |
+| 2 | Extremos diarios de temperatura |
+| 3 | Sensores con picos más altos |
+| 4 | Ubicaciones con humedad crítica (>70 % o <30 %) |
+| 5 | Porcentaje de lecturas en rango de confort ISO 7730 |
+| 6 | Perfil horario de temperatura interior |
+| 7 | Variabilidad por sensor (desviación típica) |
+| 8 | Distribución por bandas ambientales |
+| 9 | Score de riesgo ambiental por ubicación |
+| 10 | Evolución térmica por sensor (primera vs última lectura) |
 
-1. Levanta los servicios con Docker Compose.
-2. Abre Airflow en `http://localhost:8081`.
-3. Inicia sesion con `admin / admin`.
-4. Activa el DAG que quieras probar.
-5. Ejecuta el DAG manualmente desde la interfaz.
+## Resultados de la última ejecución
 
-## Comandos utiles para Kafka
+| Métrica | Valor |
+|---|---|
+| Filas CSV fuente | 8 137 |
+| Ficheros en HDFS | 17 |
+| Filas en PostgreSQL | 32 548 |
+| Consultas ejecutadas | 10 |
 
-Crear el topic usado por el DAG activo de Kafka:
+Los artefactos se generan en `artifacts/`:
+
+```
+artifacts/reports/
+  ├── source_profile.json
+  ├── kafka_publication.json
+  ├── hdfs_inventory.json
+  ├── normalization_report.json
+  ├── table_creation.json
+  ├── postgres_load.json
+  ├── analytics_results.json
+  ├── analytics_summary.md
+  └── pipeline_summary.json
+artifacts/normalized/
+  └── sensor_readings_normalized.csv
+```
+
+## Servicios expuestos
+
+| Servicio | URL / host |
+|---|---|
+| Airflow UI | http://localhost:8081 — `admin` / `admin` |
+| Kafka Connect REST | http://localhost:8083 |
+| HDFS NameNode UI | http://localhost:9870 |
+| PostgreSQL | `localhost:5432` — `airflow` / `airflow` |
+| Kafka bootstrap | `localhost:9092` |
+
+## Limpieza
 
 ```bash
-docker compose exec kafka kafka-topics --create --topic demo_airflow_topic --partitions 1 --replication-factor 1 --bootstrap-server kafka:29092
+docker compose down        # detiene contenedores (mantiene volúmenes)
+docker compose down -v     # detiene y elimina volúmenes
 ```
 
-Si quieres probar el DAG alternativo de `src/dags_demo/dag_kafka.py`, el topic esperado es `test_topic`:
+Ficheros que se mantienen fuera del control de versiones funcional:
 
-```bash
-docker compose exec kafka kafka-topics --create --topic test_topic --partitions 1 --replication-factor 1 --bootstrap-server kafka:29092
-```
-
-Listar topics:
-
-```bash
-docker compose exec kafka kafka-topics --list --bootstrap-server kafka:29092
-```
-
-## Comandos utiles para PostgreSQL
-
-Abrir consola `psql` dentro del contenedor:
-
-```bash
-docker compose exec postgres psql -U airflow -d airflow
-```
-
-Consultar la tabla creada por `demo_04_postgres`:
-
-```sql
-SELECT * FROM demo_airflow_users ORDER BY id;
-```
-
-## Detalles tecnicos relevantes
-
-- Airflow usa `LocalExecutor`.
-- La base de datos de Airflow se conecta con `postgresql+psycopg2://airflow:airflow@postgres:5432/airflow`.
-- El proyecto desactiva los ejemplos por defecto de Airflow con `AIRFLOW__CORE__LOAD_EXAMPLES=False`.
-- Kafka funciona en modo KRaft, por lo que no requiere ZooKeeper.
-
-## Observaciones
-
-- El README anterior indicaba que los DAGs se montaban desde `src/dags_demo`, pero la configuracion real monta `airflow/dags`.
-- La carpeta `src/dags_demo` sigue siendo util como coleccion de ejemplos, aunque no forma parte del despliegue activo.
-- Dentro de `airflow/` tambien aparecen archivos generados por la ejecucion local de Airflow, como `airflow-webserver.pid` y `airflow.db`.
-
-## Resumen
-
-Este proyecto sirve como laboratorio base para practicar orquestacion con Airflow y su integracion con servicios externos. Incluye ejemplos listos para ejecutar con PostgreSQL y Kafka, ademas de DAGs adicionales de referencia para extender o adaptar el entorno.
+- runtime de Airflow: `airflow/airflow.cfg`, `airflow/airflow.db`, `airflow/webserver_config.py`, `airflow/logs/`
+- artefactos generados: `artifacts/reports/*`, `artifacts/normalized/*`
+- documentación local: `memoria-latex/`

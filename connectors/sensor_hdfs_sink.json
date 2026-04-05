@@ -1,0 +1,21 @@
+{
+  "name": "${PIPELINE_CONNECTOR_NAME}",
+  "config": {
+    "connector.class": "io.confluent.connect.hdfs3.Hdfs3SinkConnector",
+    "tasks.max": "1",
+    "topics": "${PIPELINE_KAFKA_TOPIC}",
+    "hdfs.url": "${PIPELINE_HDFS_URI}",
+    "flush.size": "500",
+    "rotate.interval.ms": "10000",
+    "format.class": "io.confluent.connect.hdfs3.json.JsonFormat",
+    "partitioner.class": "io.confluent.connect.storage.partitioner.DefaultPartitioner",
+    "storage.class": "io.confluent.connect.hdfs3.storage.HdfsStorage",
+    "schema.compatibility": "NONE",
+    "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "false",
+    "topics.dir": "${PIPELINE_HDFS_TOPICS_DIR}",
+    "logs.dir": "/tmp/connect-logs",
+    "confluent.topic.bootstrap.servers": "kafka:29092"
+  }
+}

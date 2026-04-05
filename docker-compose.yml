@@ -1,20 +1,22 @@
 networks:
-  airflow_network:
+  sensor_pipeline_network:
     driver: bridge
 
 volumes:
   airflow-logs:
   postgres-db:
+  namenode-data:
+  datanode-data:
 
 services:
   postgres:
     image: postgres:15
-    container_name: postgres
+    container_name: sensor-postgres
     hostname: postgres
     environment:
-      - POSTGRES_USER=airflow
-      - POSTGRES_PASSWORD=airflow
-      - POSTGRES_DB=airflow
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
     ports:
       - "5432:5432"
     volumes:
@@ -23,38 +25,122 @@ services:
       test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
     networks:
-      - airflow_network
+      - sensor_pipeline_network
+
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: sensor-namenode
+    hostname: namenode
+    environment:
+      CLUSTER_NAME: sensor-hdfs
+      CORE_CONF_fs_defaultFS: hdfs://namenode:8020
+      HDFS_CONF_dfs_webhdfs_enabled: "true"
+      HDFS_CONF_dfs_permissions_enabled: "false"
+    ports:
+      - "9870:9870"
+      - "8020:8020"
+    volumes:
+      - namenode-data:/hadoop/dfs/name
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9870/jmx?qry=Hadoop:service=NameNode,name=FSNamesystemState | grep -q 'Operational' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+    networks:
+      - sensor_pipeline_network
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: sensor-datanode
+    hostname: datanode
+    depends_on:
+      - namenode
+    environment:
+      CORE_CONF_fs_defaultFS: hdfs://namenode:8020
+      HDFS_CONF_dfs_webhdfs_enabled: "true"
+      HDFS_CONF_dfs_permissions_enabled: "false"
+      SERVICE_PRECONDITION: namenode:9870
+    volumes:
+      - datanode-data:/hadoop/dfs/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9864/ || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+    networks:
+      - sensor_pipeline_network
 
   kafka:
     image: confluentinc/cp-kafka:7.9.0
-    container_name: kafka
+    container_name: sensor-kafka
     hostname: kafka
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server kafka:29092 --list || exit 1"]
+      interval: 15s
+      timeout: 15s
+      retries: 10
     environment:
-      - KAFKA_NODE_ID=1
-      - KAFKA_PROCESS_ROLES=broker,controller
-      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
-      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka:29093
-      - KAFKA_LISTENERS=PLAINTEXT://kafka:29092,CONTROLLER://kafka:29093,PLAINTEXT_HOST://0.0.0.0:9092
-      - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
-      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
-      - KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT
-      - CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk
-      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
-      - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
-      - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
-      - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://kafka:29092,CONTROLLER://kafka:29093,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
     ports:
       - "9092:9092"
     networks:
-      - airflow_network
+      - sensor_pipeline_network
+
+  connect:
+    build:
+      context: .
+      dockerfile: Dockerfile.connect
+    container_name: sensor-connect
+    hostname: connect
+    depends_on:
+      - kafka
+      - namenode
+      - datanode
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8083/ || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka:29092
+      CONNECT_REST_ADVERTISED_HOST_NAME: connect
+      CONNECT_REST_PORT: 8083
+      CONNECT_GROUP_ID: connect-cluster
+      CONNECT_CONFIG_STORAGE_TOPIC: _connect_configs
+      CONNECT_OFFSET_STORAGE_TOPIC: _connect_offsets
+      CONNECT_STATUS_STORAGE_TOPIC: _connect_status
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.storage.StringConverter
+      CONNECT_VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_PLUGIN_PATH: /usr/share/java,/usr/share/confluent-hub-components
+      CONNECT_LOG4J_ROOT_LOGLEVEL: INFO
+    ports:
+      - "8083:8083"
+    networks:
+      - sensor_pipeline_network
 
   airflow:
     build:
       context: .
       dockerfile: Dockerfile.airflow
-    container_name: airflow
+    container_name: sensor-airflow
     hostname: airflow
     user: "0:0"
     depends_on:
@@ -62,21 +148,41 @@ services:
         condition: service_healthy
       kafka:
         condition: service_started
+      connect:
+        condition: service_started
+      namenode:
+        condition: service_started
+      datanode:
+        condition: service_started
     environment:
-      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
-      - AIRFLOW__CORE__FERNET_KEY='d6nNXtWJQL85dCkOTB8FRQ5TPAi6XW7Xbw3l84QJ8q8='
-      - AIRFLOW__CORE__LOAD_EXAMPLES=False
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: d6nNXtWJQL85dCkOTB8FRQ5TPAi6XW7Xbw3l84QJ8q8=
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      PYTHONPATH: /opt/project/src
+      PIPELINE_PROJECT_ROOT: /opt/project
+      PIPELINE_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      PIPELINE_KAFKA_TOPIC: sensor_readings
+      PIPELINE_CONNECT_URL: http://connect:8083
+      PIPELINE_CONNECTOR_NAME: sensor_hdfs_sink
+      PIPELINE_HDFS_URI: hdfs://namenode:8020
+      PIPELINE_HDFS_WEB_URL: http://namenode:9870
+      PIPELINE_HDFS_TOPICS_DIR: /data/sensors/raw
+      PIPELINE_POSTGRES_CONN_ID: postgres_default
+      PIPELINE_INPUT_GLOB: "*.csv"
+      PIPELINE_WAIT_TIMEOUT_SECONDS: 180
+      PIPELINE_WAIT_POLL_SECONDS: 5
     volumes:
       - ./airflow/dags:/opt/airflow/dags
+      - ./src:/opt/project/src
+      - ./sql:/opt/project/sql
+      - ./data:/opt/project/data
+      - ./artifacts:/opt/project/artifacts
+      - ./connectors:/opt/project/connectors
       - airflow-logs:/opt/airflow/logs
     entrypoint: /bin/bash
     command: /init-airflow.sh
     ports:
       - "8081:8080"
     networks:
-      - airflow_network
-        
-
-
-
+      - sensor_pipeline_network
