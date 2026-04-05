@@ -77,9 +77,9 @@ services:
     container_name: sensor-kafka
     hostname: kafka
     healthcheck:
-      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server localhost:29092 --list || exit 1"]
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server kafka:29092 --list || exit 1"]
       interval: 15s
-      timeout: 10s
+      timeout: 15s
       retries: 10
     environment:
       KAFKA_NODE_ID: 1
